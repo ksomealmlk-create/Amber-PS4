@@ -8,18 +8,19 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    container:
-      image: openorbisofficial/toolchain:latest
-      options: --user root
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install helpers
+      - name: Install dependencies
         run: |
-          apt-get update
-          apt-get install -y python3 curl ca-certificates
+          sudo apt-get update
+          sudo apt-get install -y clang lld libicu70 python3 curl
+          wget -q http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2_amd64.deb -O /tmp/libssl1.1.deb || true
+          sudo dpkg -i /tmp/libssl1.1.deb || true
 
       - name: Build PKG
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: bash build.sh
 
       - uses: actions/upload-artifact@v4
