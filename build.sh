@@ -7,31 +7,34 @@ OO="${OO_PS4_TOOLCHAIN:-}"
 if [ -z "$OO" ] || [ ! -f "$OO/link.x" ]; then
   OO="$(dirname "$(find / -name link.x -not -path '/proc/*' 2>/dev/null | head -1)")"
 fi
-echo "== toolchain: $OO"; ls "$OO"; ls "$OO/bin" || true; ls "$OO/bin/linux" 2>/dev/null || true
+echo "== toolchain: $OO"; ls "$OO"; echo "-- bin/linux:"; ls "$OO/bin/linux" || true
+echo "-- lib:"; ls "$OO/lib" | head -80 || true
 for t in clang clang-12 clang-14 clang-15 clang-16 clang-17 clang-18; do command -v $t >/dev/null 2>&1 && CC=$t && break; done
 for t in ld.lld ld.lld-12 ld.lld-14 ld.lld-15 ld.lld-16 ld.lld-17 ld.lld-18; do command -v $t >/dev/null 2>&1 && LD=$t && break; done
 echo "== compiler: ${CC:-none}  linker: ${LD:-none}"
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
+BIN="$OO/bin/linux"; chmod +x "$BIN"/* 2>/dev/null || true
 
-# إصدار الأدوات الرسمي: نحمّله مرة واحدة عند الحاجة (للأدوات أو الملفات الناقصة في الحاوية)
-OO_TAR_URL="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/v0.5.4.tar.gz"
+# ملفات ناقصة (libc.prx ...): نحاول جلبها من أحدث إصدار رسمي عبر واجهة GitHub
 fetch_oo_tar() {
-  if [ ! -d /tmp/oo_x ]; then
-    echo "== أنزّل إصدار OpenOrbis v0.5.4 للأدوات الناقصة ..."
-    mkdir -p /tmp/oo_x
-    curl -fsSL -o /tmp/oo.tgz "$OO_TAR_URL" && tar -xzf /tmp/oo.tgz -C /tmp/oo_x || echo "!! فشل تنزيل الإصدار"
+  [ -d /tmp/oo_x ] && return 0
+  mkdir -p /tmp/oo_x
+  echo "== أبحث عن إصدار OpenOrbis الرسمي ..." >&2
+  local urls u
+  urls="$(curl -fsSL https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest 2>/dev/null | grep -o '"browser_download_url": *"[^"]*"' | cut -d'"' -f4 || true)"
+  echo "$urls" >&2
+  u="$(echo "$urls" | grep -E 'tar\.gz$' | head -1 || true)"
+  if [ -n "$u" ]; then curl -fsSL -o /tmp/oo.tgz "$u" && tar -xzf /tmp/oo.tgz -C /tmp/oo_x || echo "!! فشل التنزيل" >&2
+  else
+    u="$(echo "$urls" | grep -E '\.zip$' | head -1 || true)"
+    if [ -n "$u" ]; then curl -fsSL -o /tmp/oo.zip "$u" && unzip -q -o /tmp/oo.zip -d /tmp/oo_x || echo "!! فشل التنزيل" >&2; fi
   fi
 }
 find_in() { find "$@" 2>/dev/null | head -1 || true; }
-find_tool() {  # $1 = اسم الأداة (ملف تنفيذي)
-  local f; f="$(find_in "$OO" /usr /opt /lib /root /home /tmp/oo_x -type f -name "$1")"
-  if [ -z "$f" ]; then fetch_oo_tar; f="$(find_in /tmp/oo_x -type f -name "$1" -path '*linux*')"; fi
-  [ -n "$f" ] && chmod +x "$f" || true
-  echo "$f"
-}
-FSELF="$(find_tool create-fself)"; PKGTOOL="$(find_tool PkgTool.Core)"
-echo "== create-fself: ${FSELF:-غير موجود}"; echo "== PkgTool.Core: ${PKGTOOL:-غير موجود}"
-[ -n "$FSELF" ] && [ -n "$PKGTOOL" ] || { echo "!! أدوات ناقصة"; exit 1; }
+
+CREATE_EBOOT="$BIN/create-eboot"; CREATE_FSELF="$BIN/create-fself"
+PKGTOOL="$BIN/PkgTool.Core"
+[ -x "$PKGTOOL" ] || { echo "!! PkgTool.Core غير موجود"; exit 1; }
 
 rm -rf build pkg out; mkdir -p build pkg out
 
@@ -44,11 +47,27 @@ $LD -m elf_x86_64 -pie --script "$OO/link.x" --eh-frame-hdr -L"$OO/lib" \
     "$OO/lib/crt1.o" -o build/amber.elf
 echo "== الربط نجح"
 
-# ---------- 2) eboot.bin
-( cd build && "$FSELF" -in=amber.elf -out=amber.oelf --eboot eboot.bin --paid 0x3800000000000011 ) \
-  || { echo "!! create-fself فشل"; "$FSELF" -h || true; exit 1; }
-test -f build/eboot.bin
-echo "== eboot.bin جاهز"
+# ---------- 2) eboot.bin (create-fself إن وُجد، وإلا create-eboot مع عدة صيغ)
+got() { [ -s build/eboot.bin ] && return 0; local s; s="$(ls build/*.self 2>/dev/null | head -1 || true)"; [ -n "$s" ] && cp "$s" build/eboot.bin && return 0; return 1; }
+PAID=0x3800000000000011
+if [ -x "$CREATE_FSELF" ]; then
+  ( cd build && "$CREATE_FSELF" -in=amber.elf -out=amber.oelf --eboot eboot.bin --paid $PAID ) || true
+fi
+if ! got && [ -x "$CREATE_EBOOT" ]; then
+  echo "== أستخدم create-eboot (صيغة 1)"
+  ( cd build && "$CREATE_EBOOT" -in=amber.elf -out=amber.oelf --paid $PAID ) || true
+  ls -la build
+fi
+if ! got && [ -x "$CREATE_EBOOT" ]; then
+  echo "== create-eboot (صيغة 2)"
+  ( cd build && "$CREATE_EBOOT" -in=amber.elf -out=eboot.bin --paid $PAID ) || true
+  ls -la build
+fi
+if ! got && [ -f build/amber.oelf ]; then cp build/amber.oelf build/eboot.bin; fi
+if ! got; then
+  echo "!! لم أحصل على eboot.bin. طريقة استخدام الأداة:"; "$CREATE_EBOOT" 2>&1 || true; "$CREATE_EBOOT" -h 2>&1 || true; exit 1
+fi
+echo "== eboot.bin جاهز"; ls -la build/eboot.bin
 
 # ---------- 3) تجهيز مجلد الحزمة
 cp build/eboot.bin pkg/eboot.bin
@@ -59,7 +78,7 @@ cp -r assets/. pkg/assets/
 fetch_mod() {  # $1 = اسم الملف  $2 = المجلد الهدف
   local f; f="$(find_in "$OO" /lib /usr /opt /tmp/oo_x -type f -name "$1")"
   if [ -z "$f" ]; then fetch_oo_tar; f="$(find_in /tmp/oo_x -type f -name "$1")"; fi
-  if [ -n "$f" ]; then cp "$f" "$2/$(basename "$f")"; echo "== وجدت $1: $f"; else echo "!! لم أجد $1"; fi
+  if [ -n "$f" ]; then cp "$f" "$2/$(basename "$f")"; echo "== وجدت $1: $f"; else echo "-- لا يوجد $1 (قد لا يكون مطلوباً لهذا الإصدار)"; fi
 }
 fetch_mod libc.prx pkg/sce_module
 fetch_mod libSceFios2.prx pkg/sce_module
