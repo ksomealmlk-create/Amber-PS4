@@ -1,0 +1,27 @@
+name: Build PS4 PKG
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    container:
+      image: openorbisofficial/toolchain:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install helpers
+        run: |
+          apt-get update
+          apt-get install -y python3 curl ca-certificates
+
+      - name: Build PKG
+        run: bash build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Amber-PS4-pkg
+          path: out/*.pkg
