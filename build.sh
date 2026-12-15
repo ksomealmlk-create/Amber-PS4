@@ -21,6 +21,7 @@ if [ -z "$OO" ] || [ ! -f "$OO/link.x" ]; then
   curl -fsSL -o /tmp/oo.tgz "$u"; tar -xzf /tmp/oo.tgz -C /tmp/oo
   OO="$(dirname "$(find /tmp/oo -name link.x | head -1)")"
 fi
+export OO_PS4_TOOLCHAIN="$OO"
 BIN="$OO/bin/linux"; chmod +x "$BIN"/* 2>/dev/null || true
 echo "== toolchain: $OO"; ls "$BIN"
 for t in create-fself create-gp4 PkgTool.Core; do [ -x "$BIN/$t" ] || { echo "!! الأداة $t غير موجودة في $BIN"; exit 1; }; done
